@@ -2,7 +2,7 @@
 BACKEND CLÍNICO v3 — RESUMEN
 ======================================================================
 
-Fecha: 2026-10-27 18:10:15
+Fecha: 2026-11-03 00:41:49
 Supabase URL: https://osftrgvyrptsxtilgonw.supabase.co
 
 Endpoints implementados:

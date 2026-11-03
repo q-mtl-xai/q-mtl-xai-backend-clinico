@@ -33,6 +33,9 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 DEVICE = torch.device("cpu")
 
+# IMPORTANTE: Limitar hilos de PyTorch para ahorrar RAM en Render
+torch.set_num_threads(1)
+
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # === Modelo ===
@@ -41,6 +44,7 @@ model = MultiTaskEncoder()
 model.load_state_dict(torch.load(
     os.path.join(_BASE, "models", "c3_encoder_unificado_best.pt"),
     map_location=DEVICE,
+    weights_only=True  # Fix para el FutureWarning
 ))
 model.eval()
 
@@ -51,7 +55,7 @@ CLASS_NAMES = {
 }
 
 # === App ===
-app = FastAPI(title="Q-MTL-XAI Clinical API", version="3.5.0") # Subimos versión
+app = FastAPI(title="Q-MTL-XAI Clinical API", version="3.5.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -115,25 +119,41 @@ def register(req: DoctorRegister):
     payload = {
         "email": req.email,
         "password_hash": hash_password(req.password),
-        "full_name": req.full_name,
+        "full_name": req.full_name or "Doctor",
         "medical_license": req.medical_license,
     }
     res = supabase.table("doctors").insert(payload).execute()
     doctor = res.data[0]
     token = create_access_token({"sub": doctor["id"], "email": doctor["email"]})
-    return TokenResponse(access_token=token, doctor_id=doctor["id"], full_name=doctor["full_name"])
+    return TokenResponse(access_token=token, doctor_id=doctor["id"], full_name=doctor.get("full_name", "Doctor"))
 
 
 @app.post("/auth/login", response_model=TokenResponse)
 def login(req: DoctorLogin):
-    res = supabase.table("doctors").select("*").eq("email", req.email).execute()
-    if not res.data:
-        raise HTTPException(401, "Credenciales inválidas")
-    doctor = res.data[0]
-    if not verify_password(req.password, doctor["password_hash"]):
-        raise HTTPException(401, "Credenciales inválidas")
-    token = create_access_token({"sub": doctor["id"], "email": doctor["email"]})
-    return TokenResponse(access_token=token, doctor_id=doctor["id"], full_name=doctor["full_name"])
+    try:
+        res = supabase.table("doctors").select("*").eq("email", req.email).execute()
+        if not res.data:
+            raise HTTPException(401, "Credenciales inválidas")
+        
+        doctor = res.data[0]
+        
+        # Manejo de esquema antiguo (password) y nuevo (password_hash)
+        hashed = doctor.get("password_hash") or doctor.get("password")
+        
+        if not hashed or not verify_password(req.password, hashed):
+            raise HTTPException(401, "Credenciales inválidas")
+        
+        token = create_access_token({"sub": doctor["id"], "email": doctor["email"]})
+        return TokenResponse(
+            access_token=token, 
+            doctor_id=doctor["id"], 
+            full_name=doctor.get("full_name", "Doctor")
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[Auth Error] {e}")
+        raise HTTPException(500, "Error interno del servidor")
 
 
 # ---------- PACIENTES ----------
@@ -249,7 +269,7 @@ def get_study(study_id: str, doctor=Depends(get_current_doctor)):
     return res.data[0]
 
 
-# ---------- NUEVO: DESCARGAR LA SEÑAL ORIGINAL DEL STORAGE ----------
+# ---------- DESCARGAR LA SEÑAL ORIGINAL DEL STORAGE ----------
 @app.get("/studies/{study_id}/signal")
 def get_study_signal(study_id: str, doctor=Depends(get_current_doctor)):
     res = supabase.table("studies").select("signal_file_path").eq("id", study_id).execute()
