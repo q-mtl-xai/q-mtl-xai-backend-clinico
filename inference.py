@@ -1,5 +1,6 @@
 
 import os
+import gc
 import glob
 import json
 import numpy as np
@@ -79,6 +80,7 @@ def run_isquemia(signal, fs):
         p = float(torch.sigmoid(isq_model(torch.from_numpy(z)[None]))[0, 0])
     pred = "ISQ" if p >= ISQ_THR else "NORM"
     sal, top = saliency_isquemia(isq_model, z, positive=(pred == "ISQ"))
+    gc.collect()
     if "Fair" in lv:
         detail["mensaje"] = "Hay derivaciones con calidad intermedia (Fair)."
     return dict(task="isquemia", abstained=False, processed=mv, prediction=pred,
@@ -111,7 +113,8 @@ def run_arritmia(signal, fs):
     k = max(abn, key=lambda i: counts[ARR_CLASSES[i]]) if abn else 0
     conf = float(probs[cls == k, k].mean())
 
-    sal = saliency_arritmia(arr_models, X, F, cls, r, len(d["s250"]))
+    sal = saliency_arritmia(arr_models[0], X, F, cls, r, len(d["s250"]))
+    gc.collect()
     order = np.argsort(-probs[np.arange(len(cls)), cls])
     abn_beats = [int(r[j]) for j in order if cls[j] != 0][:20]
     top = abn_beats if abn_beats else np.argsort(sal)[-20:][::-1].tolist()

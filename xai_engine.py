@@ -24,23 +24,24 @@ def saliency_isquemia(model, z, positive, top_k=20):
     (logit if positive else -logit).backward()
     model.eval()
     s = _norm(x.grad.abs()[0].mean(0).numpy())
+    del x, logit
     return s, np.argsort(s)[-top_k:][::-1].tolist()
 
 
-def saliency_arritmia(models, X, F, cls, r250, length, half=125):
-    x = torch.from_numpy(X[:, None, :]).requires_grad_(True)
-    f = torch.from_numpy(F)
-    idx = torch.from_numpy(np.asarray(cls)).long()[:, None]
-    total = 0
-    for m in models:
-        _grad_mode(m)
-        total = total + torch.softmax(m(x, f), 1).gather(1, idx).sum()
-    total.backward()
-    for m in models:
-        m.eval()
-    g = x.grad.abs()[:, 0].numpy()
-    g = g / np.maximum(g.max(1, keepdims=True), 1e-12)
+def saliency_arritmia(model, X, F, cls, r250, length, half=125, chunk=32):
+    """Saliency por latido con UN modelo, en bloques de 'chunk' latidos para limitar memoria."""
+    G = np.zeros(X.shape, np.float32)
+    _grad_mode(model)
+    for i in range(0, len(X), chunk):
+        x = torch.from_numpy(X[i:i + chunk, None, :]).requires_grad_(True)
+        f = torch.from_numpy(F[i:i + chunk])
+        idx = torch.from_numpy(np.asarray(cls[i:i + chunk])).long()[:, None]
+        torch.softmax(model(x, f), 1).gather(1, idx).sum().backward()
+        G[i:i + chunk] = x.grad.abs()[:, 0].numpy()
+        del x, f, idx
+    model.eval()
+    G = G / np.maximum(G.max(1, keepdims=True), 1e-12)
     sal = np.zeros(length, np.float32)
-    for gi, r in zip(g, r250):
+    for gi, r in zip(G, r250):
         sal[r - half:r + half] = np.maximum(sal[r - half:r + half], gi)
     return sal
