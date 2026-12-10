@@ -1,0 +1,43 @@
+{
+ "version": "final_2026-12",
+ "sqi": {
+  "weights": "sqi_cnn_v2_1.pt",
+  "policy": "sqi_policy_v2_1.json",
+  "params": 47619
+ },
+ "isquemia": {
+  "weights": "isquemia_E1_s42.pt",
+  "norm_stats": "isquemia_norm_stats.json",
+  "threshold": 0.56,
+  "leads": 12,
+  "fs": 250,
+  "n_samples": 2500,
+  "classes": [
+   "NORM",
+   "ISQ"
+  ],
+  "params": 359458
+ },
+ "arritmias": {
+  "weights": [
+   "arritmias_C1_s42.pt",
+   "arritmias_C1_s43.pt",
+   "arritmias_C1_s44.pt"
+  ],
+  "rr_stats": "arritmias_rr_stats.json",
+  "spec": {
+   "latido": "latido"
+  },
+  "wmode": "medio",
+  "epochs": 4,
+  "beat_samples": 250,
+  "fs": 250,
+  "classes": [
+   "N",
+   "S",
+   "V",
+   "F"
+  ],
+  "params_por_semilla": 361541
+ }
+}

@@ -2,60 +2,45 @@
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
-def _force_train_for_lstm(model):
-    """LSTM cuDNN necesita train() para que fluyan los gradientes."""
-    was_training = model.training
+def _grad_mode(model):
+    """La LSTM necesita train() para propagar gradientes; dropout y BatchNorm quedan en eval."""
     model.train()
     for m in model.modules():
         if isinstance(m, (nn.Dropout, nn.BatchNorm1d)):
             m.eval()
-    return was_training
 
 
-def compute_saliency_dynamic(model, signal, task, device='cpu', top_k=20):
-    """
-    Calcula la explicación XAI de UN registro específico.
-    """
-    signal = np.asarray(signal, dtype=np.float32)
-    was_training = _force_train_for_lstm(model)
+def _norm(a):
+    m = float(a.max())
+    return a / m if m > 0 else a
 
-    if signal.ndim == 1:
-        x = torch.tensor(signal, dtype=torch.float32).unsqueeze(0).unsqueeze(0).to(device)
-    else:
-        x = torch.tensor(signal, dtype=torch.float32).unsqueeze(0).to(device)
-    x.requires_grad = True
 
-    out = model(x, task=task)
-    probs = F.softmax(out.detach(), dim=1).cpu().numpy()[0]
-    pred_class = int(probs.argmax())
+def saliency_isquemia(model, z, positive, top_k=20):
+    _grad_mode(model)
+    x = torch.from_numpy(np.asarray(z, np.float32))[None].requires_grad_(True)
+    logit = model(x)[0, 0]
+    (logit if positive else -logit).backward()
+    model.eval()
+    s = _norm(x.grad.abs()[0].mean(0).numpy())
+    return s, np.argsort(s)[-top_k:][::-1].tolist()
 
-    score = out[0, pred_class]
-    score.backward()
 
-    saliency = x.grad.detach().abs().cpu().numpy()[0]
-
-    if not was_training:
-        model.eval()
-
-    if saliency.ndim == 2:
-        saliency_1d = saliency.mean(axis=0)
-    else:
-        saliency_1d = saliency
-
-    smax = saliency_1d.max()
-    if smax > 0:
-        saliency_norm = saliency_1d / smax
-    else:
-        saliency_norm = saliency_1d
-
-    top_idx = np.argsort(saliency_1d)[-top_k:][::-1].tolist()
-
-    return {
-        "pred_class": pred_class,
-        "probabilities": probs.tolist(),
-        "saliency": saliency_norm.tolist(),
-        "top_timesteps": top_idx,
-    }
+def saliency_arritmia(models, X, F, cls, r250, length, half=125):
+    x = torch.from_numpy(X[:, None, :]).requires_grad_(True)
+    f = torch.from_numpy(F)
+    idx = torch.from_numpy(np.asarray(cls)).long()[:, None]
+    total = 0
+    for m in models:
+        _grad_mode(m)
+        total = total + torch.softmax(m(x, f), 1).gather(1, idx).sum()
+    total.backward()
+    for m in models:
+        m.eval()
+    g = x.grad.abs()[:, 0].numpy()
+    g = g / np.maximum(g.max(1, keepdims=True), 1e-12)
+    sal = np.zeros(length, np.float32)
+    for gi, r in zip(g, r250):
+        sal[r - half:r + half] = np.maximum(sal[r - half:r + half], gi)
+    return sal

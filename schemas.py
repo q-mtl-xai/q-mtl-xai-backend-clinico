@@ -38,11 +38,10 @@ class PatientResponse(BaseModel):
     doctor_id: str
 
 
-# Actualizamos para recibir validación y notas al guardar desde el frontend
 class StudyAnalyzeRequest(BaseModel):
     patient_id: str
     signal: Union[List[float], List[List[float]]]
-    task: str = "isc"
+    task: str = "isquemia"
     sampling_rate: int = 250
     medical_validation: Optional[str] = "Pendiente"
     medical_notes: Optional[str] = ""
@@ -51,12 +50,17 @@ class StudyAnalyzeRequest(BaseModel):
 class StudyResponse(BaseModel):
     study_id: str
     patient_id: str
+    task: Optional[str] = None
+    abstained: bool = False
     prediction: str
     confidence: float
     probabilities: dict
     sqi: str
+    sqi_detail: Optional[dict] = None
     saliency: List[float]
     top_timesteps: List[int]
+    summary: Optional[dict] = None
+    beats: Optional[list] = None
     latency_ms: float
     llm_explanation: Optional[str] = None
     llm_source: Optional[str] = None
@@ -67,7 +71,7 @@ class ExplainRequest(BaseModel):
     confidence: float
     sqi: str
     top_timesteps: List[int]
-    task: str = "isc"
+    task: str = "isquemia"
 
 
 class ExplainResponse(BaseModel):
@@ -77,21 +81,25 @@ class ExplainResponse(BaseModel):
 
 class PredictRequest(BaseModel):
     signal: Union[List[float], List[List[float]]]
-    task: str = "isc"
+    task: str = "isquemia"
     sampling_rate: int = 250
 
 
 class PredictResponse(BaseModel):
+    task: Optional[str] = None
+    abstained: bool = False
     prediction: str
     confidence: float
     probabilities: dict
     sqi: str
+    sqi_detail: Optional[dict] = None
     saliency: List[float]
     top_timesteps: List[int]
+    summary: Optional[dict] = None
+    beats: Optional[list] = None
     latency_ms: float
 
 
-# === NUEVOS ESQUEMAS PARA FASE 3 ===
 class StudyUpdateRequest(BaseModel):
     medical_validation: str
     medical_notes: Optional[str] = ""

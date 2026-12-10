@@ -1,0 +1,82 @@
+{
+  "version": "sqi_v2.1_cnn",
+  "model_file": "c3_sqi_ecg_cnn_v2_1.pt",
+  "architecture": "SQICNN: 4 x [Conv1d k=7 -> BatchNorm -> ReLU -> MaxPool 4], canales 16-32-64-64; pooling medio + máximo; Linear(128, 3)",
+  "classes": [
+    "Good",
+    "Fair",
+    "Poor"
+  ],
+  "input": {
+    "fs_hz": 250,
+    "n_samples": 2500,
+    "min_duration_s": 10.0,
+    "units": "mV",
+    "filter": "notch 50 Hz + Butterworth orden 4, 0.5-40 Hz (filtfilt)",
+    "normalization": "x / scale (sin min-max)",
+    "scale": 0.33474624156951904
+  },
+  "severity": "por derivación: P(Fair) + 2·P(Poor); registro = máximo entre derivaciones (0 = Good, 2 = Poor)",
+  "policies": {
+    "arritmia": {
+      "leads": "derivación analizada (1)",
+      "reject_if": "clase == Poor",
+      "warn_if": "clase == Fair"
+    },
+    "isquemia_mi": {
+      "leads": 12,
+      "reject_if": "severidad >= 1.0",
+      "tau": 1.0,
+      "tau_criterion": "elegido en fold 9: máxima cobertura con F1 >= F1 limpio - 0.02",
+      "warn_if": "alguna derivación Fair"
+    }
+  },
+  "metrics_test": {
+    "sqi_f1_macro": 0.9168322026467712,
+    "isquemia": [
+      {
+        "Política": "Sin SQI",
+        "Cobertura (%)": 100.0,
+        "n": 27949,
+        "F1 macro": 0.6866,
+        "Sensibilidad": 0.9505,
+        "Especificidad": 0.5255,
+        "AUROC": 0.8799
+      },
+      {
+        "Política": "Descarta Poor (regla general)",
+        "Cobertura (%)": 64.7608,
+        "n": 18100,
+        "F1 macro": 0.8186,
+        "Sensibilidad": 0.9247,
+        "Especificidad": 0.7599,
+        "AUROC": 0.9416
+      },
+      {
+        "Política": "Umbral isquemia (severidad < 1.00)",
+        "Cobertura (%)": 47.4507,
+        "n": 13262,
+        "F1 macro": 0.8444,
+        "Sensibilidad": 0.9049,
+        "Especificidad": 0.82,
+        "AUROC": 0.9477
+      }
+    ],
+    "arritmias": [
+      {
+        "Política": "Sin SQI",
+        "Cobertura latidos (%)": 100.0,
+        "F1 macro latido (Head 1)": 0.8154,
+        "Cobertura ventanas (%)": 100.0,
+        "F1 macro ventana (Head 2)": 0.8032
+      },
+      {
+        "Política": "Con SQI (descarta Poor)",
+        "Cobertura latidos (%)": 74.6694,
+        "F1 macro latido (Head 1)": 0.9143,
+        "Cobertura ventanas (%)": 74.8905,
+        "F1 macro ventana (Head 2)": 0.9067
+      }
+    ]
+  }
+}

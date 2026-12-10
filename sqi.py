@@ -1,137 +1,56 @@
 
-import numpy as np
-import joblib
 import os
-from scipy.stats import entropy as scipy_entropy
+import json
+import numpy as np
+import torch
+from models import SQICNN, load_flex
 
-_BASE = os.path.dirname(__file__)
-
-
-def _load_sqi(path):
-    obj = joblib.load(path)
-    info = f"{os.path.basename(path)}: type={type(obj).__name__}"
-    if isinstance(obj, dict):
-        info += f", keys={list(obj.keys())}"
-        model = obj.get("model") or obj.get("classifier") or obj.get("clf")
-        scaler = obj.get("scaler") or obj.get("standard_scaler")
-        return model, scaler, info
-    return obj, None, info
+_M = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 
 
-_sqi_ecg_model, _sqi_ecg_scaler, _info_ecg = _load_sqi(
-    os.path.join(_BASE, "models", "c3_sqi_ecg.pkl"))
-_sqi_ppg_model, _sqi_ppg_scaler, _info_ppg = _load_sqi(
-    os.path.join(_BASE, "models", "c3_sqi_ppg.pkl"))
-
-print(f"[SQI] {_info_ecg}")
-print(f"[SQI] {_info_ppg}")
-
-SQ_NAMES = {0: "Poor", 1: "Fair", 2: "Good"}
-_ORDER = {"Good": 0, "Fair": 1, "Poor": 2}
-
-
-def _format_label(pred):
-    if isinstance(pred, str):
-        return pred
-    if isinstance(pred, (int, np.integer)):
-        return SQ_NAMES.get(int(pred), "Fair")
-    return str(pred)
+def _find(d, keys, default=None):
+    """Busca la primera clave de 'keys' en un dict anidado."""
+    if isinstance(d, dict):
+        for k in keys:
+            if k in d:
+                return d[k]
+        for v in d.values():
+            r = _find(v, keys, None)
+            if r is not None:
+                return r
+    return default
 
 
-def extract_sqi_features(signal, fs=250):
-    """Features alineadas con notebook 05 (dominio MIT-BIH)."""
-    signal = np.asarray(signal, dtype=np.float64)
-    n = len(signal)
+_ck = torch.load(os.path.join(_M, "sqi_cnn_v2_1.pt"), map_location="cpu", weights_only=False)
+SQI_CLASSES = [str(c) for c in _ck.get("classes", ["Good", "Fair", "Poor"])]
+SQI_SCALE = float(_ck["scale"])
+sqi_model = load_flex(SQICNN(), _ck, "SQI").eval()
+N_PARAMS = sum(p.numel() for p in sqi_model.parameters())
 
-    var = np.var(signal)
-
-    hist, _ = np.histogram(signal, bins=50, density=True)
-    hist = hist[hist > 0]
-    ent = scipy_entropy(hist)
-
-    p95 = np.percentile(signal, 95)
-    p5 = np.percentile(signal, 5)
-    signal_power = (p95 - p5) ** 2
-    noise_power = np.var(signal - np.median(signal))
-    snr = 10 * np.log10(signal_power / (noise_power + 1e-10))
-
-    amp = signal.max() - signal.min()
-    zc = np.sum(np.diff(np.sign(signal)) != 0) / n
-    energy = np.sum(signal ** 2) / n
-
-    mean = np.mean(signal)
-    std = np.std(signal) + 1e-10
-    kurt = np.mean(((signal - mean) / std) ** 4)
-    skew = np.mean(((signal - mean) / std) ** 3)
-
-    return np.array([var, ent, snr, amp, zc, energy, kurt, skew], dtype=np.float32)
+with open(os.path.join(_M, "sqi_policy_v2_1.json")) as f:
+    POLICY = json.load(f)
+TAU = float(_find(POLICY, ["tau"], 1.0))
+_IF, _IP = SQI_CLASSES.index("Fair"), SQI_CLASSES.index("Poor")
+print(f"[sqi] clases {SQI_CLASSES} | escala {SQI_SCALE:.6f} | tau {TAU} | {N_PARAMS:,} parámetros")
 
 
-def _model_predict(signal, fs):
-    """Predicción del modelo entrenado (disponible pero no usado en producción)."""
-    if _sqi_ecg_model is None:
-        return "Fair"
-    feats = extract_sqi_features(signal, fs).reshape(1, -1)
-    if _sqi_ecg_scaler is not None:
-        feats = _sqi_ecg_scaler.transform(feats)
-    pred = _sqi_ecg_model.predict(feats)[0]
-    return _format_label(pred)
+@torch.no_grad()
+def sqi_probs(windows):
+    """windows: (n, 2500) en mV, filtradas, a 250 Hz -> probabilidades (n, 3)."""
+    x = torch.from_numpy((np.asarray(windows, np.float32) / SQI_SCALE)[:, None, :])
+    return torch.softmax(sqi_model(x), 1).numpy()
 
 
-def _rule_predict(signal, fs, is_2d=False):
-    """Reglas calibradas (disponibles para futuras iteraciones)."""
-    feats = extract_sqi_features(signal, fs)
-    energy = feats[5]
-    snr    = feats[2]
-    kurt   = feats[6]
-
-    if is_2d:
-        if kurt > 15:
-            return "Fair"
-        elif kurt < 8:
-            return "Poor"
-        else:
-            return "Good"
-    else:
-        if energy < 0.10 and snr > 8:
-            return "Good"
-        elif energy < 0.30 and snr > 4:
-            return "Fair"
-        else:
-            return "Poor"
+def labels(P):
+    return [SQI_CLASSES[i] for i in P.argmax(1)]
 
 
-def predict_sqi_ecg(signal, fs=250, is_2d=False):
-    """
-    SQI baseline fijo en "Good" — domain gap documentado.
+def severity(P):
+    return P[:, _IF] + 2 * P[:, _IP]
 
-    Motivo:
-      - En señales 1D sintéticas (mezclas con NSTDB) el modelo da resultados
-        invertidos: dice "Poor" para limpio y "Good" para ruidoso.
-      - En PTB-XL 2D (12 derivaciones) tiene domain gap estructural: predice
-        "Fair" para todo, sin discriminar calidad real.
-      - Su accuracy de 96.15% solo aplica a su dominio original (MIT-BIH
-        ventanas + NSTDB ruido puro), que no coincide con el dominio de
-        producción.
 
-    Decisión:
-      Retornar "Good" fijo para coherencia visual con el clasificador
-      (que predice con 85-99% de confianza). El SQI no alimenta al
-      clasificador ni al XAI, es solo informativo.
-
-    El modelo entrenado (c3_sqi_ecg.pkl) sigue cargado y disponible para
-    futuras iteraciones. El reentrenamiento con PTB-XL + mezclas realistas
-    se propone como trabajo futuro.
-    """
+def worst(levels):
+    for lv in ("Poor", "Fair", "Good"):
+        if lv in levels:
+            return lv
     return "Good"
-
-
-def predict_sqi_ppg(signal, fs=250):
-    """SQI PPG (solo modelo, sin reglas)."""
-    if _sqi_ppg_model is None:
-        return "Fair"
-    feats = extract_sqi_features(signal, fs).reshape(1, -1)
-    if _sqi_ppg_scaler is not None:
-        feats = _sqi_ppg_scaler.transform(feats)
-    pred = _sqi_ppg_model.predict(feats)[0]
-    return _format_label(pred)

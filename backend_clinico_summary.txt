@@ -1,21 +1,7 @@
+BACKEND CLÍNICO v4 — RESUMEN
 ======================================================================
-BACKEND CLÍNICO v3 — RESUMEN
-======================================================================
+Fecha: 2026-12-10 02:05:32
 
-Fecha: 2026-11-03 00:41:49
-Supabase URL: https://osftrgvyrptsxtilgonw.supabase.co
-
-Endpoints implementados:
-  GET  /health
-  POST /auth/register
-  POST /auth/login
-  POST /patients
-  GET  /patients/by-dni/{dni}
-  GET  /patients/{id}/studies
-  POST /studies/analyze
-
-Novedades vs backend v2:
-  + Autenticación JWT + bcrypt
-  + Gestión de pacientes y estudios en Supabase
-  + XAI dinámico (saliency por registro)
-  + Almacenamiento de .npy en Supabase Storage
+Modelos: SQI CNN v2.1 (abstención), isquemia E1, arritmias C1 (3 semillas)
+Tareas: isquemia (12 der., >=10 s, mV) | arritmia (1 der., 10 s-5 min, mV)
+Respuesta nueva: abstained, sqi_detail, summary, beats

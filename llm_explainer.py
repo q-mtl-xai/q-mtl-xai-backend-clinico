@@ -3,8 +3,12 @@ import os
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
-
 _client = None
+
+NOMBRES = {"isq": "isquemia", "norm": "ECG sin isquemia", "n": "latidos normales (N)",
+           "s": "latidos supraventriculares (S)", "v": "latidos ventriculares (V)",
+           "f": "latidos de fusión (F)", "no_apta": "señal no apta para diagnóstico"}
+
 
 def _get_client():
     global _client
@@ -21,109 +25,100 @@ def _get_client():
         return None
 
 
+def _total_len(task, top_timesteps):
+    if task in ("isc", "isquemia"):
+        return 2500
+    return max(list(top_timesteps) + [1]) + 1
+
+
 def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task):
     pred = prediction.lower()
     fs = 250
-    total_len = {"latido": 250, "ventana": 750, "isc": 2500}.get(task, 2500)
-    top_s = [round(t / fs, 2) for t in top_timesteps[:3]]
+    total = _total_len(task, top_timesteps)
+    top_s = [round(t / fs, 2) for t in top_timesteps[:3]] or ["—"]
 
-    def loc(t):
-        rel = t / total_len
-        return "inicio" if rel < 0.33 else ("medio" if rel < 0.66 else "final")
-    ubic = ", ".join(dict.fromkeys(loc(t) for t in top_timesteps[:3]))
-
-    if pred in ("ischemia", "isquemia"):
-        hallazgo, foco = "Posible isquemia miocárdica", "segmento ST y onda T"
-        accion = ("Revisar derivaciones V2-V5 buscando elevación o depresión del ST. "
-                  "Correlacionar con clínica (dolor torácico, disnea) y considerar troponinas.")
-    elif pred == "normal":
+    if pred == "no_apta":
+        return ("- **Hallazgo:** La calidad de la señal no permite un diagnóstico confiable.\n"
+                "- **Confianza:** no aplica (el sistema se abstuvo).\n"
+                "- **Segmento analizado:** ninguno.\n"
+                "- **Sugerencia clínica:** Repetir la toma revisando electrodos, contacto y movimiento del paciente.\n\n"
+                "*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*")
+    if pred == "isq":
+        hallazgo, foco = "Posible isquemia miocárdica (infarto o cambios ST-T)", "segmento ST y onda T"
+        accion = ("Revisar derivaciones buscando elevación o depresión del ST e inversión de T. "
+                  "Correlacionar con la clínica y considerar troponinas.")
+    elif pred == "norm":
         hallazgo, foco = "Sin hallazgos isquémicos relevantes", "trazado basal"
-        accion = ("Correlacionar con síntomas. Si hay sospecha clínica alta, "
-                  "repetir ECG en 6-12 h o solicitar prueba de esfuerzo.")
-    elif pred == "pvc":
-        hallazgo, foco = "Contracción ventricular prematura (PVC)", "complejo QRS ancho"
-        accion = ("Cuantificar la carga de PVC/hora. Considerar Holter 24 h si son "
-                  "frecuentes o sintomáticos.")
-    elif pred == "spb":
-        hallazgo, foco = "Latido supraventricular prematuro (SPB)", "onda P adelantada"
-        accion = ("Suele ser benigno. Descartar desencadenantes (cafeína, estrés, "
-                  "trastornos electrolíticos).")
-    elif pred == "paced":
-        hallazgo, foco = "Latido con marcapasos", "espícula previa al QRS"
-        accion = ("Verificar captura y sensado del dispositivo. Correlacionar con la "
-                  "programación vigente del marcapasos.")
+        accion = "Correlacionar con síntomas; si la sospecha clínica es alta, repetir el ECG o ampliar estudios."
+    elif pred == "v":
+        hallazgo, foco = "Latidos ventriculares prematuros (V)", "complejo QRS ancho"
+        accion = "Cuantificar la carga de latidos V; considerar Holter de 24 h si son frecuentes o sintomáticos."
+    elif pred == "s":
+        hallazgo, foco = "Latidos supraventriculares prematuros (S)", "onda P adelantada e intervalo RR corto"
+        accion = "Suelen ser benignos; descartar desencadenantes (cafeína, estrés, electrolitos)."
+    elif pred == "f":
+        hallazgo, foco = "Posibles latidos de fusión (F)", "morfología intermedia del QRS"
+        accion = "Clase poco fiable en este modelo: confirmar visualmente."
+    elif pred == "n":
+        hallazgo, foco = "Ritmo con latidos normales", "complejos QRS"
+        accion = "Sin latidos anómalos detectados en el tramo analizado."
     else:
         hallazgo, foco = f"Clase '{prediction}'", "patrón general"
         accion = "Requiere revisión por especialista en cardiología."
 
-    if confidence >= 0.85:
-        conf = f"alta ({confidence:.1%})"
-    elif confidence >= 0.65:
-        conf = f"moderada ({confidence:.1%})"
-    else:
-        conf = f"baja ({confidence:.1%}) — interpretar con cautela"
+    conf = (f"alta ({confidence:.1%})" if confidence >= 0.85 else
+            f"moderada ({confidence:.1%})" if confidence >= 0.65 else
+            f"baja ({confidence:.1%}) — interpretar con cautela")
+    calidad = {"Good": "Good — señal de buena calidad",
+               "Fair": "Fair — calidad intermedia, revisar posibles artefactos",
+               "Poor": "Poor — baja calidad, considerar repetir la toma"}.get(sqi, sqi)
 
-    calidad = {
-        "Good": "Good — señal de buena calidad",
-        "Fair": "Fair — señal aceptable, revisar posibles artefactos",
-        "Poor": "Poor — señal de baja calidad, considerar repetir adquisición",
-    }.get(sqi, sqi)
-
-    return (
-        f"- **Hallazgo:** {hallazgo}\n"
-        f"- **Confianza:** {conf}\n"
-        f"- **Segmento analizado:** {foco} (t≈{top_s[0]}s, {top_s[1]}s, {top_s[2]}s, zona {ubic})\n"
-        f"- **Calidad de señal (SQI):** {calidad}\n"
-        f"- **Sugerencia clínica:** {accion}\n\n"
-        f"*Esta es una interpretación asistida generada automáticamente; "
-        f"no constituye un diagnóstico clínico.*"
-    )
+    return (f"- **Hallazgo:** {hallazgo}\n"
+            f"- **Confianza:** {conf}\n"
+            f"- **Segmento analizado:** {foco} (t≈{', '.join(str(t) for t in top_s)} s)\n"
+            f"- **Calidad de señal (SQI):** {calidad}\n"
+            f"- **Sugerencia clínica:** {accion}\n\n"
+            f"*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*")
 
 
 def _build_llm_prompt(prediction, confidence, sqi, top_timesteps, task):
     fs = 250
-    total_len = {"latido": 250, "ventana": 750, "isc": 2500}.get(task, 2500)
     top_s = [round(t / fs, 2) for t in top_timesteps[:5]]
-    return f"""Sos un cardiólogo asistente que ayuda a interpretar análisis automáticos de ECG.
+    nombre = NOMBRES.get(prediction.lower(), prediction)
+    return f"""Eres un cardiólogo asistente que ayuda a interpretar análisis automáticos de ECG.
 
 Datos del análisis:
-- Tarea: {task} (duración total: {total_len/fs:.1f} s)
-- Predicción del modelo: {prediction}
+- Tarea: {task}
+- Predicción del modelo: {nombre}
 - Confianza: {confidence:.2%}
 - Calidad de señal (SQI): {sqi}
-- Timesteps con mayor peso XAI (segundos): {top_s}
+- Instantes con mayor peso en la explicación (segundos): {top_s}
 
-FORMATO DE SALIDA OBLIGATORIO — devolvé EXACTAMENTE 4 bullets con este formato, sin párrafos introductorios ni texto corrido:
+FORMATO DE SALIDA OBLIGATORIO: EXACTAMENTE 4 viñetas, sin párrafos:
 
-- **Hallazgo:** [una línea con la predicción y su interpretación clínica breve]
+- **Hallazgo:** [la predicción y su interpretación clínica breve]
 - **Confianza:** [alta/moderada/baja + porcentaje, con nota si es <65%]
-- **Segmento analizado:** [qué parte del ECG sustenta la predicción según los timesteps: ST, onda T, QRS, onda P, etc.]
-- **Sugerencia clínica:** [qué debe revisar o correlacionar el médico, 1-2 frases máximo]
+- **Segmento analizado:** [qué parte del ECG sustenta la predicción: ST, onda T, QRS, onda P, intervalo RR]
+- **Sugerencia clínica:** [qué revisar o correlacionar, 1-2 frases]
 
-Reglas estrictas:
-1. NO escribas párrafos corridos. SOLO los 4 bullets.
-2. NO inventes datos que no estén arriba.
-3. NO des diagnóstico definitivo.
-4. La última línea, separada por una línea en blanco, debe ser exactamente:
+Reglas: no escribas párrafos, no inventes datos, no des diagnóstico definitivo.
+La última línea, separada por una línea en blanco, debe ser exactamente:
 "*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*"
 """
 
 
-def explain_result(prediction, confidence, sqi, top_timesteps, task="isc"):
-    client = _get_client()
-    if client is not None:
-        try:
-            prompt = _build_llm_prompt(prediction, confidence, sqi, top_timesteps, task)
-            resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
-            texto = (resp.text or "").strip()
-            if texto:
-                return {"explicacion": texto, "source": "llm"}
-        except Exception as e:
-            print(f"[LLM] Fallo Gemini, usando reglas: {e}")
-
-    return {
-        "explicacion": _build_rules_explanation(
-            prediction, confidence, sqi, top_timesteps, task
-        ),
-        "source": "rules",
-    }
+def explain_result(prediction, confidence, sqi, top_timesteps, task="isquemia"):
+    if prediction.lower() != "no_apta":
+        client = _get_client()
+        if client is not None:
+            try:
+                resp = client.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=_build_llm_prompt(prediction, confidence, sqi, top_timesteps, task))
+                texto = (resp.text or "").strip()
+                if texto:
+                    return {"explicacion": texto, "source": "llm"}
+            except Exception as e:
+                print(f"[LLM] Fallo Gemini, usando reglas: {e}")
+    return {"explicacion": _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task),
+            "source": "rules"}
