@@ -134,8 +134,22 @@ def run_arritmia(signal, fs):
                 beats=beats)
 
 
+def detectar_tarea(signal):
+    x = np.asarray(signal, dtype=np.float32)
+    if x.ndim == 1 or 1 in x.shape:
+        return "arritmia"
+    if 12 in x.shape:
+        return "isquemia"
+    raise ValueError(f"Forma {x.shape} no reconocida: envíe 1 derivación (arritmia) o 12 derivaciones (isquemia).")
+
+
 def run_inference(signal, task, fs):
-    t = TASK_ALIAS.get(str(task).lower())
-    if t is None:
-        raise ValueError(f"Tarea inválida: {task}. Use 'isquemia' o 'arritmia'.")
-    return run_isquemia(signal, fs) if t == "isquemia" else run_arritmia(signal, fs)
+    if str(task).lower() == "auto":
+        t = detectar_tarea(signal)
+    else:
+        t = TASK_ALIAS.get(str(task).lower())
+        if t is None:
+            raise ValueError(f"Tarea inválida: {task}. Use 'auto', 'isquemia' o 'arritmia'.")
+    out = run_isquemia(signal, fs) if t == "isquemia" else run_arritmia(signal, fs)
+    out["task_auto"] = str(task).lower() == "auto"
+    return out

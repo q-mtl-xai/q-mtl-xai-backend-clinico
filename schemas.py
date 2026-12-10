@@ -41,7 +41,7 @@ class PatientResponse(BaseModel):
 class StudyAnalyzeRequest(BaseModel):
     patient_id: str
     signal: Union[List[float], List[List[float]]]
-    task: str = "isquemia"
+    task: str = "auto"              # auto: 1 derivación → arritmia, 12 → isquemia
     sampling_rate: int = 250
     medical_validation: Optional[str] = "Pendiente"
     medical_notes: Optional[str] = ""
@@ -81,7 +81,7 @@ class ExplainResponse(BaseModel):
 
 class PredictRequest(BaseModel):
     signal: Union[List[float], List[List[float]]]
-    task: str = "isquemia"
+    task: str = "auto"              # auto: 1 derivación → arritmia, 12 → isquemia
     sampling_rate: int = 250
 
 
