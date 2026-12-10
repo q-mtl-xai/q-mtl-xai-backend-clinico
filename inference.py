@@ -109,8 +109,11 @@ def run_arritmia(signal, fs):
                          for m in arr_models], axis=0)
     cls = probs.argmax(1)
     counts = {c: int((cls == i).sum()) for i, c in enumerate(ARR_CLASSES)}
-    abn = [i for i in (1, 2, 3) if counts[ARR_CLASSES[i]] > 0]
+    abn = [i for i in (1, 2) if counts[ARR_CLASSES[i]] > 0]          # F no define el resultado principal
     k = max(abn, key=lambda i: counts[ARR_CLASSES[i]]) if abn else 0
+    if counts["F"] > 0:
+        detail["nota_F"] = (f"{counts['F']} latidos clasificados como F (fusión): clase de baja fiabilidad "
+                            "en este modelo, confirmar visualmente.")
     conf = float(probs[cls == k, k].mean())
 
     sal = saliency_arritmia(arr_models[0], X, F, cls, r, len(d["s250"]))

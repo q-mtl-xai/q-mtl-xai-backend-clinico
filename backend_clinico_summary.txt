@@ -1,7 +1,9 @@
-BACKEND CLÍNICO v4 — RESUMEN
+BACKEND CLÍNICO v4.2 — RESUMEN
 ======================================================================
-Fecha: 2026-12-10 02:51:37
+Fecha: 2026-12-10 03:09:34
 
 Modelos: SQI CNN v2.1 (abstención), isquemia E1, arritmias C1 (3 semillas)
 Tareas: isquemia (12 der., >=10 s, mV) | arritmia (1 der., 10 s-5 min, mV)
-Respuesta nueva: abstained, sqi_detail, summary, beats
+Modo automático: task='auto' (1 derivación → arritmia, 12 → isquemia)
+F (fusión) no define el resultado principal; se reporta con nota de baja fiabilidad
+Respuesta: abstained, sqi_detail, summary, beats
