@@ -31,7 +31,31 @@ def _total_len(task, top_timesteps):
     return max(list(top_timesteps) + [1]) + 1
 
 
-def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task):
+AVISO_ST = ("El modelo reconoce sobre todo cambios de la onda T y ondas Q (infarto establecido o alteración ST-T) "
+            "y es poco sensible a la elevación aguda del ST")
+
+
+def _partes_txt(partes):
+    """Texto corto con lo que más pesó en isquemia (explicación por partes del backend v4.3)."""
+    if not partes or not partes.get("disponible"):
+        return None
+    top = partes.get("top") or []
+    if not top:
+        return "ninguna parte del ECG, por sí sola, cambia de forma clara el resultado"
+    p0 = partes.get("p_original")
+    return "; ".join(f"{t['texto']} (si fuera normal, P(isquemia) pasaría de {p0:.2f} a {t['p_si_normal']:.2f})"
+                     for t in top[:2])
+
+
+def _conteo_txt(summary):
+    if not summary or not summary.get("conteo"):
+        return None
+    c = summary["conteo"]
+    return (f"{summary.get('latidos_analizados', sum(c.values()))} latidos analizados: "
+            + ", ".join(f"{k} {v}" for k, v in c.items()))
+
+
+def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task, partes=None, summary=None):
     pred = prediction.lower()
     fs = 250
     total = _total_len(task, top_timesteps)
@@ -43,13 +67,16 @@ def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task):
                 "- **Segmento analizado:** ninguno.\n"
                 "- **Sugerencia clínica:** Repetir la toma revisando electrodos, contacto y movimiento del paciente.\n\n"
                 "*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*")
+    pt = _partes_txt(partes)
     if pred == "isq":
-        hallazgo, foco = "Posible isquemia miocárdica (infarto o cambios ST-T)", "segmento ST y onda T"
-        accion = ("Revisar derivaciones buscando elevación o depresión del ST e inversión de T. "
+        hallazgo = "Posible patrón isquémico (infarto establecido o alteración ST-T)"
+        foco = pt or "onda T y complejo QRS"
+        accion = ("Revisar en esas derivaciones la onda T (aplanada o invertida) y la presencia de ondas Q. "
                   "Correlacionar con la clínica y considerar troponinas.")
     elif pred == "norm":
-        hallazgo, foco = "Sin hallazgos isquémicos relevantes", "trazado basal"
-        accion = "Correlacionar con síntomas; si la sospecha clínica es alta, repetir el ECG o ampliar estudios."
+        hallazgo, foco = "Sin patrón isquémico reconocido por el modelo", pt or "trazado basal"
+        accion = (f"{AVISO_ST}: un resultado normal no descarta un infarto agudo con elevación del ST; "
+                  "ante dolor torácico, revisar el ST manualmente y repetir el ECG.")
     elif pred == "v":
         hallazgo, foco = "Latidos ventriculares prematuros (V)", "complejo QRS ancho"
         accion = "Cuantificar la carga de latidos V; considerar Holter de 24 h si son frecuentes o sintomáticos."
@@ -65,6 +92,9 @@ def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task):
     else:
         hallazgo, foco = f"Clase '{prediction}'", "patrón general"
         accion = "Requiere revisión por especialista en cardiología."
+    ct = _conteo_txt(summary)
+    if ct and pred in ("v", "s", "f", "n"):
+        foco = f"{foco}; {ct}"
 
     conf = (f"alta ({confidence:.1%})" if confidence >= 0.85 else
             f"moderada ({confidence:.1%})" if confidence >= 0.65 else
@@ -75,16 +105,25 @@ def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task):
 
     return (f"- **Hallazgo:** {hallazgo}\n"
             f"- **Confianza:** {conf}\n"
-            f"- **Segmento analizado:** {foco} (t≈{', '.join(str(t) for t in top_s)} s)\n"
+            f"- **Segmento analizado:** {foco}" + ("" if pt else f" (t≈{', '.join(str(t) for t in top_s)} s)") + "\n"
             f"- **Calidad de señal (SQI):** {calidad}\n"
             f"- **Sugerencia clínica:** {accion}\n\n"
             f"*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*")
 
 
-def _build_llm_prompt(prediction, confidence, sqi, top_timesteps, task):
+def _build_llm_prompt(prediction, confidence, sqi, top_timesteps, task, partes=None, summary=None):
     fs = 250
     top_s = [round(t / fs, 2) for t in top_timesteps[:5]]
     nombre = NOMBRES.get(prediction.lower(), prediction)
+    extra = ""
+    pt = _partes_txt(partes)
+    if pt:
+        extra += f"- Lo que más pesó en la decisión (prueba contrafactual por partes del ECG): {pt}\n"
+    if task in ("isc", "isquemia"):
+        extra += f"- Limitación conocida del modelo: {AVISO_ST}.\n"
+    ct = _conteo_txt(summary)
+    if ct:
+        extra += f"- Conteo de latidos: {ct}\n"
     return f"""Eres un cardiólogo asistente que ayuda a interpretar análisis automáticos de ECG.
 
 Datos del análisis:
@@ -93,32 +132,33 @@ Datos del análisis:
 - Confianza: {confidence:.2%}
 - Calidad de señal (SQI): {sqi}
 - Instantes con mayor peso en la explicación (segundos): {top_s}
-
+{extra}
 FORMATO DE SALIDA OBLIGATORIO: EXACTAMENTE 4 viñetas, sin párrafos:
 
 - **Hallazgo:** [la predicción y su interpretación clínica breve]
 - **Confianza:** [alta/moderada/baja + porcentaje, con nota si es <65%]
-- **Segmento analizado:** [qué parte del ECG sustenta la predicción: ST, onda T, QRS, onda P, intervalo RR]
+- **Segmento analizado:** [qué parte del ECG sustenta la predicción; si hay "lo que más pesó", úsalo tal cual]
 - **Sugerencia clínica:** [qué revisar o correlacionar, 1-2 frases]
 
-Reglas: no escribas párrafos, no inventes datos, no des diagnóstico definitivo.
+Reglas: no escribas párrafos, no inventes datos, no des diagnóstico definitivo. En isquemia, si el resultado es
+normal, recuerda en la sugerencia que no descarta un infarto agudo con elevación del ST.
 La última línea, separada por una línea en blanco, debe ser exactamente:
 "*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*"
 """
 
 
-def explain_result(prediction, confidence, sqi, top_timesteps, task="isquemia"):
+def explain_result(prediction, confidence, sqi, top_timesteps, task="isquemia", partes=None, summary=None):
     if prediction.lower() != "no_apta":
         client = _get_client()
         if client is not None:
             try:
                 resp = client.models.generate_content(
                     model=GEMINI_MODEL,
-                    contents=_build_llm_prompt(prediction, confidence, sqi, top_timesteps, task))
+                    contents=_build_llm_prompt(prediction, confidence, sqi, top_timesteps, task, partes, summary))
                 texto = (resp.text or "").strip()
                 if texto:
                     return {"explicacion": texto, "source": "llm"}
             except Exception as e:
                 print(f"[LLM] Fallo Gemini, usando reglas: {e}")
-    return {"explicacion": _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task),
+    return {"explicacion": _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task, partes, summary),
             "source": "rules"}

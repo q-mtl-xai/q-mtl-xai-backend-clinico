@@ -9,10 +9,13 @@ from models import IschemiaNet, ArrhythmiaNet, load_flex
 from preprocessing import preprocess_isquemia, preprocess_arritmia, FS_T
 import sqi
 from sqi import _find
-from xai_engine import saliency_isquemia, saliency_arritmia
+import xai_engine
+from xai_engine import saliency_isquemia, saliency_arritmia, partes_isquemia
 
 torch.set_num_threads(1)
 _M = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+ARR_XAI_ENSAMBLE = os.getenv("ARR_XAI_ENSAMBLE", "1") != "0"      # saliency de arritmias con las 3 semillas
+ISQ_XAI_PARTES = os.getenv("ISQ_XAI_PARTES", "1") != "0"          # explicación por partes de isquemia
 try:
     CFG = json.load(open(os.path.join(_M, "config_final.json")))
 except Exception:
@@ -57,14 +60,18 @@ def _n(m):
 INFO = dict(version=CFG.get("version", "final"),
             params=dict(sqi=sqi.N_PARAMS, isquemia=_n(isq_model), arritmias_por_semilla=_n(arr_models[0])),
             isquemia_umbral=ISQ_THR, sqi_tau=sqi.TAU, arritmias_semillas=len(arr_models),
-            rr=dict(clip=RR_CLIP, nan=RR_NAN, posinf=RR_POS, neginf=RR_NEG))
+            rr=dict(clip=RR_CLIP, nan=RR_NAN, posinf=RR_POS, neginf=RR_NEG),
+            xai=dict(arritmias="saliency del ensamble" if ARR_XAI_ENSAMBLE else "saliency semilla 42",
+                     isquemia_partes=bool(ISQ_XAI_PARTES and xai_engine.TPL_OK),
+                     plantilla=getattr(xai_engine, "TPL_VERSION", None)))
 print(f"[inference] {INFO}")
 
 
 def _abstain(processed, sqi_label, detail, task):
     return dict(task=task, abstained=True, processed=processed, prediction="NO_APTA", confidence=0.0,
                 probabilities={}, sqi=sqi_label, sqi_detail=detail,
-                saliency=[0.0] * int(processed.shape[-1]), top_timesteps=[], summary=None, beats=None)
+                saliency=[0.0] * int(processed.shape[-1]), top_timesteps=[], summary=None, beats=None,
+                explicacion_partes=None)
 
 
 def run_isquemia(signal, fs):
@@ -80,6 +87,13 @@ def run_isquemia(signal, fs):
         p = float(torch.sigmoid(isq_model(torch.from_numpy(z)[None]))[0, 0])
     pred = "ISQ" if p >= ISQ_THR else "NORM"
     sal, top = saliency_isquemia(isq_model, z, positive=(pred == "ISQ"))
+    partes = None
+    if ISQ_XAI_PARTES:
+        try:
+            partes = partes_isquemia(isq_model, mv, ISQ_MEAN, ISQ_STD, p, ISQ_THR)
+        except Exception as e:                                     # la explicación nunca debe tumbar el diagnóstico
+            print(f"[xai] explicación por partes falló: {e}")
+            partes = dict(disponible=False, mensaje="No se pudo calcular la explicación por partes.")
     gc.collect()
     if "Fair" in lv:
         detail["mensaje"] = "Hay derivaciones con calidad intermedia (Fair)."
@@ -87,7 +101,8 @@ def run_isquemia(signal, fs):
                 confidence=round(p if pred == "ISQ" else 1 - p, 4),
                 probabilities={"NORM": round(1 - p, 4), "ISQ": round(p, 4)},
                 sqi=sqi.worst(lv), sqi_detail=detail,
-                saliency=[round(float(v), 4) for v in sal], top_timesteps=top, summary=None, beats=None)
+                saliency=[round(float(v), 4) for v in sal], top_timesteps=top, summary=None, beats=None,
+                explicacion_partes=partes)
 
 
 def run_arritmia(signal, fs):
@@ -116,7 +131,7 @@ def run_arritmia(signal, fs):
                             "en este modelo, confirmar visualmente.")
     conf = float(probs[cls == k, k].mean())
 
-    sal = saliency_arritmia(arr_models[0], X, F, cls, r, len(d["s250"]))
+    sal = saliency_arritmia(arr_models if ARR_XAI_ENSAMBLE else [arr_models[0]], X, F, cls, r, len(d["s250"]))
     gc.collect()
     order = np.argsort(-probs[np.arange(len(cls)), cls])
     abn_beats = [int(r[j]) for j in order if cls[j] != 0][:20]
@@ -134,7 +149,7 @@ def run_arritmia(signal, fs):
                 saliency=[round(float(v), 4) for v in sal], top_timesteps=[int(t) for t in top],
                 summary=dict(latidos_analizados=int(len(cls)), conteo=counts,
                              duracion_s=round(len(d["s250"]) / FS_T, 1)),
-                beats=beats)
+                beats=beats, explicacion_partes=None)
 
 
 def detectar_tarea(signal):

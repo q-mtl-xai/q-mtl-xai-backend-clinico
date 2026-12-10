@@ -61,6 +61,7 @@ class StudyResponse(BaseModel):
     top_timesteps: List[int]
     summary: Optional[dict] = None
     beats: Optional[list] = None
+    explicacion_partes: Optional[dict] = None
     latency_ms: float
     llm_explanation: Optional[str] = None
     llm_source: Optional[str] = None
@@ -72,6 +73,8 @@ class ExplainRequest(BaseModel):
     sqi: str
     top_timesteps: List[int]
     task: str = "isquemia"
+    explicacion_partes: Optional[dict] = None      # isquemia: lo que más pesó (nb07 v3.1)
+    summary: Optional[dict] = None                 # arritmias: conteo de latidos
 
 
 class ExplainResponse(BaseModel):
@@ -97,6 +100,7 @@ class PredictResponse(BaseModel):
     top_timesteps: List[int]
     summary: Optional[dict] = None
     beats: Optional[list] = None
+    explicacion_partes: Optional[dict] = None
     latency_ms: float
 
 

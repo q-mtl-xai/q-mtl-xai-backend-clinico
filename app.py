@@ -24,11 +24,11 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-app = FastAPI(title="Q-MTL-XAI Clinical API", version="4.0.0")
+app = FastAPI(title="Q-MTL-XAI Clinical API", version="4.3.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 _OUT_KEYS = ("task", "abstained", "prediction", "confidence", "probabilities", "sqi", "sqi_detail",
-             "saliency", "top_timesteps", "summary", "beats")
+             "saliency", "top_timesteps", "summary", "beats", "explicacion_partes")
 
 
 def _run_inference(signal, task, sampling_rate):
@@ -125,8 +125,16 @@ def analyze_study(req: StudyAnalyzeRequest, doctor=Depends(get_current_doctor)):
         "medical_validation": req.medical_validation, "medical_notes": req.medical_notes,
         "saliency_data": result["saliency"], "top_timesteps": result["top_timesteps"],
         "task": result["task"],
+        "xai_partes": result.get("explicacion_partes"),
     }
-    supabase.table("studies").insert(record).execute()
+    try:
+        supabase.table("studies").insert(record).execute()
+    except Exception as e:                       # la tabla aún no tiene la columna xai_partes: se guarda sin ella
+        if "xai_partes" not in str(e):
+            raise
+        print("[warn] la tabla studies no tiene la columna xai_partes; se guarda el estudio sin ella")
+        record.pop("xai_partes")
+        supabase.table("studies").insert(record).execute()
 
     return StudyResponse(study_id=study_id, patient_id=req.patient_id,
                          latency_ms=round(latency_ms, 2), llm_explanation=None, llm_source=None,
@@ -166,7 +174,8 @@ def get_study_signal(study_id: str, doctor=Depends(get_current_doctor)):
 @app.post("/studies/explain", response_model=ExplainResponse)
 def explain_study(req: ExplainRequest, doctor=Depends(get_current_doctor)):
     r = explain_result(prediction=req.prediction, confidence=req.confidence, sqi=req.sqi,
-                       top_timesteps=req.top_timesteps, task=req.task)
+                       top_timesteps=req.top_timesteps, task=req.task, partes=req.explicacion_partes,
+                       summary=req.summary)
     return ExplainResponse(explicacion=r["explicacion"], source=r["source"])
 
 
@@ -180,7 +189,7 @@ def explain_study_by_id(study_id: str, doctor=Depends(get_current_doctor)):
         return ExplainResponse(explicacion=study["llm_explanation"], source=study.get("llm_source", "llm"))
     r = explain_result(prediction=study["ai_prediction"], confidence=study.get("ai_confidence") or 0.0,
                        sqi=study.get("sqi_score") or "Fair", top_timesteps=study.get("top_timesteps") or [],
-                       task=study.get("task") or "isquemia")
+                       task=study.get("task") or "isquemia", partes=study.get("xai_partes"))
     supabase.table("studies").update({"llm_explanation": r["explicacion"], "llm_source": r["source"]}) \
         .eq("id", study_id).execute()
     return ExplainResponse(explicacion=r["explicacion"], source=r["source"])
