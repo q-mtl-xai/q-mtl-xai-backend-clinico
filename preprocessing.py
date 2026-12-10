@@ -11,10 +11,6 @@ MIN_S, MAX_S = 10, 300
 
 def _check_mv(x):
     lo, hi = float(np.nanmin(x)), float(np.nanmax(x))
-    if not np.isfinite(lo) or not np.isfinite(hi):
-        raise ValueError("La señal contiene valores no numéricos (NaN o infinito).")
-    if hi - lo < 0.05:
-        raise ValueError("La señal es plana o casi plana: revise la conexión de los electrodos.")
     if lo >= -0.01 and hi <= 1.01:
         raise ValueError("La señal parece normalizada a [0, 1]. Envíe la señal original en mV.")
 

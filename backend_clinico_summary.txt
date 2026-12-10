@@ -1,6 +1,6 @@
 BACKEND CLÍNICO v4 — RESUMEN
 ======================================================================
-Fecha: 2026-12-10 02:50:51
+Fecha: 2026-12-10 02:51:37
 
 Modelos: SQI CNN v2.1 (abstención), isquemia E1, arritmias C1 (3 semillas)
 Tareas: isquemia (12 der., >=10 s, mV) | arritmia (1 der., 10 s-5 min, mV)
