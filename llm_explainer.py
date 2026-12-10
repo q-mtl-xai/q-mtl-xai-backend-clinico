@@ -134,24 +134,28 @@ def _build_llm_prompt(prediction, confidence, sqi, top_timesteps, task, partes=N
     ct = _conteo_txt(summary)
     if ct:
         extra += f"- Conteo de latidos: {ct}\n"
+    p_isq = (partes or {}).get("p_original") if isinstance(partes, dict) else None
+    if p_isq is not None:
+        extra += f"- Probabilidad de isquemia P(isquemia): {float(p_isq):.2f}\n"
+    linea_t = "" if pt else f"- Instantes con mayor peso en la explicación (segundos): {top_s}\n"
     return f"""Eres un cardiólogo asistente que ayuda a interpretar análisis automáticos de ECG.
 
 Datos del análisis:
 - Tarea: {task}
 - Predicción del modelo: {nombre}
-- Confianza: {confidence:.2%}
+- Confianza = probabilidad que el modelo asigna a SU predicción ({nombre}): {confidence:.2%}
 - Calidad de señal (SQI): {sqi}
-- Instantes con mayor peso en la explicación (segundos): {top_s}
-{extra}
+{linea_t}{extra}
 FORMATO DE SALIDA OBLIGATORIO: EXACTAMENTE 4 viñetas, sin párrafos:
 
 - **Hallazgo:** [la predicción y su interpretación clínica breve]
-- **Confianza:** [alta/moderada/baja + porcentaje, con nota si es <65%]
-- **Segmento analizado:** [qué parte del ECG sustenta la predicción; si hay "lo que más pesó", úsalo tal cual]
+- **Confianza:** [alta (≥85%), moderada (65-85%) o baja (<65%) + el porcentaje de confianza; es la probabilidad de la clase predicha, no de isquemia]
+- **Segmento analizado:** [si hay explicación por partes, úsala tal cual y NO cites segundos; si no, qué parte del ECG sustenta la predicción]
 - **Sugerencia clínica:** [qué revisar o correlacionar, 1-2 frases]
 
 Reglas: no escribas párrafos, no inventes datos, no des diagnóstico definitivo. En isquemia, si el resultado es
-normal, recuerda en la sugerencia que no descarta un infarto agudo con elevación del ST.
+normal, recuerda en la sugerencia que no descarta un infarto agudo con elevación del ST. No menciones umbrales
+que no estén en los datos.
 La última línea, separada por una línea en blanco, debe ser exactamente:
 "*Esta es una interpretación asistida generada automáticamente; no constituye un diagnóstico clínico.*"
 """
