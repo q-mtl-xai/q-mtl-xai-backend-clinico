@@ -91,6 +91,9 @@ else:
     print("[xai] ⚠️ falta plantilla_normal_isq.npz: la explicación por partes de isquemia queda desactivada")
 
 
+ZONA_GRIS = 0.25        # resultado normal con P(isquemia) >= 0.25: se informa qué parte lo acerca a isquemia
+
+
 def MS(ms):
     return int(round(ms * FS / 1000))
 
@@ -229,25 +232,42 @@ def partes_isquemia(model, mv, mean, std, p0, umbral, k=3):
     pv = torch.sigmoid(model(torch.from_numpy(z))[:, 0]).numpy().astype(np.float64)
     positiva = p0 >= umbral
     ef = _evidencia(p0, positiva) - _evidencia(pv, positiva)                  # caída de la evidencia (log-odds)
-    orden = [j for j in np.argsort(-ef) if ef[j] >= MIN_LO][:k]
     top = []
+    if positiva:
+        # Isquemia: ¿qué parte sostiene la decisión? (si fuera normal, P(isquemia) bajaría)
+        orden = [j for j in np.argsort(-ef) if ef[j] >= MIN_LO][:k]
+        sentido = "sostiene_isquemia"
+    elif p0 >= ZONA_GRIS:
+        # Normal pero cerca del umbral: ¿qué parte acerca el ECG a isquemia? (si fuera normal, P(isquemia) bajaría)
+        orden = [j for j in np.argsort(ef) if -ef[j] >= MIN_LO][:k]
+        sentido = "acerca_a_isquemia"
+    else:
+        orden, sentido = [], "normal_claro"
     for j in orden:
         g, s = JUGADORES[j]
         texto, der = _nombre_parte(g, s)
         top.append(dict(parte=NOM_J[j], grupo=GRUPOS[g], segmento=SEGS[s], derivaciones=der, texto=texto,
-                        caida_logodds=round(float(ef[j]), 3), p_si_normal=round(float(pv[j]), 4),
+                        caida_logodds=round(float(abs(ef[j])), 3), p_si_normal=round(float(pv[j]), 4),
                         cambia_decision=bool((pv[j] >= umbral) != positiva)))
-    clase = "isquemia" if positiva else "normal"
-    if top:
+    if positiva and top:
         t0 = top[0]
-        frase = (f"Lo que más sostiene el resultado ({clase}) es {t0['texto']}: si esa parte fuera normal, "
+        frase = (f"Lo que más sostiene el resultado de isquemia es {t0['texto']}: si esa parte fuera normal, "
                  f"P(isquemia) pasaría de {p0:.2f} a {t0['p_si_normal']:.2f}"
                  + (" y el resultado cambiaría." if t0["cambia_decision"] else "."))
-    else:
-        frase = (f"Ninguna parte del ECG, por sí sola, cambia de forma clara el resultado ({clase}): "
+    elif positiva:
+        frase = ("Ninguna parte del ECG, por sí sola, cambia de forma clara el resultado de isquemia: "
                  "la evidencia está repartida.")
+    else:
+        frase = f"No se reconoció un patrón isquémico (P(isquemia) = {p0:.2f})."
+        if sentido == "acerca_a_isquemia" and top:
+            t0 = top[0]
+            frase += (f" El resultado está cerca del umbral ({umbral:.2f}); lo que más acerca el ECG a isquemia es "
+                      f"{t0['texto']}: si esa parte fuera normal, P(isquemia) bajaría a {t0['p_si_normal']:.2f}.")
+        elif sentido == "acerca_a_isquemia":
+            frase += f" Está cerca del umbral ({umbral:.2f}), pero ninguna parte por sí sola lo acerca claramente a isquemia."
     return dict(disponible=True, metodo="normalizar cada parte con un latido normal de referencia (nb07 v3.1)",
-                unidad="log-odds de la clase predicha", p_original=round(float(p0), 4), top=top, frase=frase,
+                unidad="log-odds de la clase predicha", p_original=round(float(p0), 4), sentido=sentido,
+                top=top, frase=frase,
                 efectos={NOM_J[j]: round(float(ef[j]), 3) for j in range(len(NOM_J))},
                 p_si_normal={NOM_J[j]: round(float(pv[j]), 4) for j in range(len(NOM_J))},
                 delimitacion=dict(ok=bool(info["ok"]), qrs_ms=round(float(info["qrs_ms"]), 1),

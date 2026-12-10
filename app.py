@@ -24,7 +24,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-app = FastAPI(title="Q-MTL-XAI Clinical API", version="4.3.0")
+app = FastAPI(title="Q-MTL-XAI Clinical API", version="4.4.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 _OUT_KEYS = ("task", "abstained", "prediction", "confidence", "probabilities", "sqi", "sqi_detail",

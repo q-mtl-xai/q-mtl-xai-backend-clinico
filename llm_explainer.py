@@ -36,13 +36,23 @@ AVISO_ST = ("El modelo reconoce sobre todo cambios de la onda T y ondas Q (infar
 
 
 def _partes_txt(partes):
-    """Texto corto con lo que más pesó en isquemia (explicación por partes del backend v4.3)."""
+    """Texto corto con lo que más pesó en isquemia (explicación por partes del backend)."""
     if not partes or not partes.get("disponible"):
         return None
     top = partes.get("top") or []
+    p0 = partes.get("p_original")
+    sentido = partes.get("sentido", "sostiene_isquemia")
+    if sentido == "normal_claro":
+        return f"no se reconoció un patrón isquémico en ninguna parte del ECG (P(isquemia) = {p0:.2f})"
+    if sentido == "acerca_a_isquemia":
+        if not top:
+            return (f"resultado normal cerca del umbral (P(isquemia) = {p0:.2f}); ninguna parte por sí sola "
+                    "lo acerca claramente a isquemia")
+        return (f"resultado normal cerca del umbral (P(isquemia) = {p0:.2f}); lo que más lo acerca a isquemia: "
+                + "; ".join(f"{t['texto']} (si fuera normal, P(isquemia) bajaría a {t['p_si_normal']:.2f})"
+                            for t in top[:2]))
     if not top:
         return "ninguna parte del ECG, por sí sola, cambia de forma clara el resultado"
-    p0 = partes.get("p_original")
     return "; ".join(f"{t['texto']} (si fuera normal, P(isquemia) pasaría de {p0:.2f} a {t['p_si_normal']:.2f})"
                      for t in top[:2])
 
@@ -74,7 +84,7 @@ def _build_rules_explanation(prediction, confidence, sqi, top_timesteps, task, p
         accion = ("Revisar en esas derivaciones la onda T (aplanada o invertida) y la presencia de ondas Q. "
                   "Correlacionar con la clínica y considerar troponinas.")
     elif pred == "norm":
-        hallazgo, foco = "Sin patrón isquémico reconocido por el modelo", pt or "trazado basal"
+        hallazgo, foco = "Sin patrón isquémico reconocido por el modelo", pt or "trazado completo"
         accion = (f"{AVISO_ST}: un resultado normal no descarta un infarto agudo con elevación del ST; "
                   "ante dolor torácico, revisar el ST manualmente y repetir el ECG.")
     elif pred == "v":
@@ -118,7 +128,7 @@ def _build_llm_prompt(prediction, confidence, sqi, top_timesteps, task, partes=N
     extra = ""
     pt = _partes_txt(partes)
     if pt:
-        extra += f"- Lo que más pesó en la decisión (prueba contrafactual por partes del ECG): {pt}\n"
+        extra += f"- Explicación por partes del ECG (prueba contrafactual con un latido normal): {pt}\n"
     if task in ("isc", "isquemia"):
         extra += f"- Limitación conocida del modelo: {AVISO_ST}.\n"
     ct = _conteo_txt(summary)
